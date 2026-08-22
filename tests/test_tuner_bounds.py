@@ -52,3 +52,18 @@ class TunerSafety(unittest.TestCase):
         for _ in range(50):                      # repeated nudges must not escape
             p = self.t.propose(p, losers)
             self.t.assert_safe(p)
+
+
+class WalkForward(unittest.TestCase):
+    def test_split_is_chronological_and_disjoint(self):
+        from eqbot.adaptive_tuner.tuner import Tuner
+        days = list(range(10))
+        fit, hold = Tuner.split({"SPY": days}, holdout_frac=0.4)
+        self.assertEqual(fit["SPY"], days[:6])
+        self.assertEqual(hold["SPY"], days[6:])
+        self.assertFalse(set(fit["SPY"]) & set(hold["SPY"]))
+
+    def test_short_history_is_dropped_not_split(self):
+        from eqbot.adaptive_tuner.tuner import Tuner
+        fit, hold = Tuner.split({"SPY": [1, 2, 3]})
+        self.assertNotIn("SPY", fit)

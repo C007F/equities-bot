@@ -104,3 +104,30 @@ class RiskRules(unittest.TestCase):
         d = self.rm.approve(bad, entry=450.0, equity=Decimal("100000"),
                             open_positions=0, now_et=self.now)
         self.assertIsInstance(d, Denial)
+
+
+class TradingGate(unittest.TestCase):
+    """Observe-only must be the default, and it must actually block orders."""
+
+    def test_default_is_observe_only(self):
+        import os
+        from eqbot.config import load_settings
+        old = os.environ.pop("ENABLE_TRADING", None)
+        try:
+            self.assertFalse(load_settings().trading_enabled)
+        finally:
+            if old is not None:
+                os.environ["ENABLE_TRADING"] = old
+
+    def test_explicit_yes_arms_it(self):
+        import os
+        from eqbot.config import load_settings
+        old = os.environ.get("ENABLE_TRADING")
+        os.environ["ENABLE_TRADING"] = "yes"
+        try:
+            self.assertTrue(load_settings().trading_enabled)
+        finally:
+            if old is None:
+                os.environ.pop("ENABLE_TRADING", None)
+            else:
+                os.environ["ENABLE_TRADING"] = old

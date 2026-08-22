@@ -16,7 +16,8 @@ from enum import Enum
 import pandas as pd
 
 from eqbot.config import TunableParams
-from eqbot.features.core import adx, atr_pct, move_bps, opening_range, relative_volume
+from eqbot.features.core import (adx, atr_pct, efficiency_ratio, move_bps,
+                                 opening_range, relative_volume)
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ def classify(df: pd.DataFrame, params: TunableParams,
         return RegimeCall(Regime.NO_TRADE, "not enough bars yet", {})
 
     a = float(adx(df).iloc[-1])
+    er = efficiency_ratio(df)
     vol = float(atr_pct(df).iloc[-1])
     rvol = float(relative_volume(df).iloc[-1])
     hi, lo = opening_range(df, opening_range_min)
@@ -56,24 +58,22 @@ def classify(df: pd.DataFrame, params: TunableParams,
     drift = move_bps(open_px, last)
     or_width = move_bps(lo, hi) if lo else 0.0
 
-    feats = {"adx": a, "atr_pct": vol, "rvol": rvol,
+    feats = {"er": er, "adx": a, "atr_pct": vol, "rvol": rvol,
              "drift_bps": drift, "or_width_bps": or_width}
 
     # Chaotic / event days first: nothing else is worth evaluating.
     if vol > params.chop_atr_pct_max:
         return RegimeCall(Regime.NO_TRADE,
                           f"ATR {vol:.2f}% over chop cap {params.chop_atr_pct_max}%", feats)
-    if pd.isna(a):
-        return RegimeCall(Regime.NO_TRADE, "ADX unavailable", feats)
-
-    if a >= params.trend_adx_min and abs(drift) >= params.momentum_threshold_bps:
+    if er >= params.trend_er_min and abs(drift) >= params.regime_drift_bps:
         return RegimeCall(Regime.TREND,
-                          f"ADX {a:.0f} with {drift:+.0f} bps drift off the open", feats)
+                          f"ER {er:.2f} with {drift:+.0f} bps drift off the open", feats)
 
-    if a < params.trend_adx_min and abs(drift) < params.momentum_threshold_bps:
+    if er <= params.chop_er_max:
         return RegimeCall(Regime.MEAN_REVERSION,
-                          f"ADX {a:.0f}, drift {drift:+.0f} bps - rangebound", feats)
+                          f"ER {er:.2f} - price is walking, not going", feats)
 
-    # Mixed signals. Sitting out is a position.
+    # Between the two. Sitting out is a position.
     return RegimeCall(Regime.NO_TRADE,
-                      f"mixed: ADX {a:.0f}, drift {drift:+.0f} bps", feats)
+                      f"ER {er:.2f} between {params.chop_er_max} and "
+                      f"{params.trend_er_min}, drift {drift:+.0f} bps", feats)

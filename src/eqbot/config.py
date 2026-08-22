@@ -64,6 +64,25 @@ class TunableParams:
     by beating the incumbent out-of-sample, not by drifting.
     """
 
+    # Stop geometry, shared by both strategies. A stop is only meaningful
+    # relative to costs: at 3 bps round trip, anything under ~12 bps cannot
+    # win often enough to pay for itself.
+    stop_atr_mult: float = 3.0        # multiples of 5-minute ATR
+    target_r_mult: float = 2.0        # target as a multiple of stop distance
+
+    # A thesis has an expiry. Without one, a failed breakout becomes an
+    # accidental buy-and-hold that exits at the bell 4 hours later, which is
+    # exactly what the first backtest showed.
+    # momentum_close is OFF by default. Over 20 sessions of SPY/QQQ it went
+    # 0 for 11 (p about 0.0005 under a coin flip), losing $7.91 a trade: the
+    # day's direction did not persist into the bell, and a 12 bp stop is
+    # inside the noise of the last 40 minutes. The code stays, the evidence
+    # says do not run it. Flip to 1.0 to re-test.
+    enable_close_leg: float = 0.0
+
+    max_hold_min: float = 60.0
+    orb_window_min: float = 90.0      # ORB may only fire this long after the open
+
     # Strategy A - momentum / continuation
     momentum_threshold_bps: float = 25.0     # move needed to call continuation
     or_breakout_buffer_bps: float = 5.0      # beyond the opening range
@@ -72,9 +91,19 @@ class TunableParams:
     # Strategy B - liquidity-shock mean reversion
     zscore_entry: float = 2.2                # VWAP z-score to fade
     zscore_exit: float = 0.5
+    min_reward_r: float = 1.0        # snap-back must be worth this x the stop
     reversion_min_rvol: float = 1.5
 
     # Regime classifier
+    # Separate from momentum_threshold_bps on purpose: the regime judges ~30
+    # minutes of drift while CloseContinuation judges a whole session. Sharing
+    # one number made the regime gate far stricter than intended and the bot
+    # sat out every ordinary trend day.
+    regime_drift_bps: float = 8.0
+    # Efficiency ratio, not ADX. Above trend_er_min the session is directional,
+    # below chop_er_max it is noise worth fading, between the two we sit out.
+    trend_er_min: float = 0.28
+    chop_er_max: float = 0.14
     trend_adx_min: float = 20.0
     chop_atr_pct_max: float = 0.35           # above this the day is No-Trade
 
@@ -84,6 +113,8 @@ class TunableParams:
 
 @dataclass(frozen=True)
 class Settings:
+    profile: str
+    trading_enabled: bool
     api_key: str
     api_secret: str
     env: str
@@ -107,6 +138,11 @@ class Settings:
         return self.env != "live"
 
     @property
+    def calendar_path(self) -> Path:
+        """Shared across profiles - CPI does not care which account you use."""
+        return self.data_dir.parent / "events.json"
+
+    @property
     def journal_path(self) -> Path:
         return self.data_dir / "journal.sqlite3"
 
@@ -121,21 +157,40 @@ class Settings:
 
 def load_settings() -> Settings:
     load_dotenv(ROOT / ".env")
+
+    # Accounts are profiles, not one global pair of keys. Each profile gets its
+    # own data directory so journals, positions and tuned parameters from a
+    # different universe can never be mixed into this one's evidence.
+    profile = os.getenv("ALPACA_PROFILE", "index").strip().lower()
+    pref = profile.upper()
+    key = os.getenv(f"ALPACA_{pref}_KEY_ID", "").strip()
+    secret = os.getenv(f"ALPACA_{pref}_SECRET", "").strip()
+    if not key:                       # legacy single-account layout
+        key = os.getenv("ALPACA_API_KEY_ID", "").strip()
+        secret = os.getenv("ALPACA_API_SECRET", "").strip()
+
     env = os.getenv("ALPACA_ENV", "paper").strip().lower()
     live_ok = os.getenv("LIVE_CONFIRMED", "").strip() == "i-understand"
     if env == "live" and not live_ok:
         raise SystemExit(
             "ALPACA_ENV=live requires LIVE_CONFIRMED=i-understand. Refusing to start."
         )
-    data_dir = ROOT / os.getenv("DATA_DIR", "data")
+    data_dir = ROOT / os.getenv("DATA_DIR", "data") / profile
     data_dir.mkdir(parents=True, exist_ok=True)
     return Settings(
-        api_key=os.getenv("ALPACA_API_KEY_ID", "").strip(),
-        api_secret=os.getenv("ALPACA_API_SECRET", "").strip(),
+        profile=profile,
+        # Default OFF. `run` observes and journals but places nothing until a
+        # human sets this, because as of the last backtest neither strategy
+        # has a demonstrable edge (see README "Where this actually stands").
+        trading_enabled=os.getenv("ENABLE_TRADING", "").strip().lower()
+        in {"1", "true", "yes"},
+        api_key=key,
+        api_secret=secret,
         env=env,
         live_confirmed=live_ok,
         symbols=tuple(s.strip().upper() for s in
-                      os.getenv("SYMBOLS", "SPY,QQQ").split(",") if s.strip()),
+                      os.getenv(f"{pref}_SYMBOLS",
+                                os.getenv("SYMBOLS", "SPY,QQQ")).split(",") if s.strip()),
         risk=RiskLimits(
             equity_floor_usd=_dec("EQUITY_FLOOR_USD", "25000"),
             max_risk_per_trade_pct=_dec("MAX_RISK_PER_TRADE_PCT", "0.005"),

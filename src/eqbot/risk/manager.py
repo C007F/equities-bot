@@ -22,6 +22,12 @@ ET = ZoneInfo("America/New_York")
 log = logging.getLogger(__name__)
 
 
+# A stop must clear the cost of getting in and out by this multiple, or the
+# trade cannot win often enough to pay for itself no matter how good the
+# signal. Structural, not a preference - the tuner cannot reach it.
+MIN_STOP_COST_MULT = 4.0
+
+
 class Halt(str, Enum):
     NONE = "none"
     DAILY_LOSS = "daily_loss"
@@ -60,9 +66,11 @@ class DayState:
 
 
 class RiskManager:
-    def __init__(self, limits: RiskLimits, calendar: EventCalendar) -> None:
+    def __init__(self, limits: RiskLimits, calendar: EventCalendar,
+                 costs=None) -> None:
         self.limits = limits
         self.calendar = calendar
+        self.costs = costs
         self.state = DayState()
 
     # ---------------------------------------------------------------- session
@@ -121,6 +129,14 @@ class RiskManager:
         risk_per_share = signal.risk_per_share(entry)
         if risk_per_share <= 0:
             return Denial("stop is at or through the entry")
+
+        if self.costs is not None:
+            per_share_cost = self.costs.round_trip_cost(entry, 1)
+            floor = MIN_STOP_COST_MULT * per_share_cost
+            if risk_per_share < floor:
+                return Denial(
+                    f"stop {risk_per_share:.3f}/share is under {MIN_STOP_COST_MULT}x "
+                    f"the {per_share_cost:.3f} round trip")
         budget = equity * lim.max_risk_per_trade_pct * Decimal(str(signal.strength))
         qty = int(budget / Decimal(str(risk_per_share)))
         if qty < 1:

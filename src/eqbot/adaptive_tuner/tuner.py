@@ -9,9 +9,9 @@ Rules, in order of importance:
 3. It has no reference to RiskLimits, position sizing, or the symbol list.
    Those are not in scope and there is no code path to them from here.
 
-TODO: `_score` is a placeholder using realised P&L per trade. Replace with a
-      risk-adjusted measure once there are enough trades for it to mean
-      anything - probably expectancy over MAE.
+Scoring is expectancy penalised by drawdown risk, not raw P&L: a set that
+makes the same money while sitting through twice the adverse excursion is
+worse, and raw P&L cannot see that.
 """
 from __future__ import annotations
 
@@ -66,12 +66,41 @@ class Tuner:
     # ---------------------------------------------------------------- scoring
     @staticmethod
     def _score(trades: list[dict]) -> tuple[float, int]:
-        """Mean net P&L per trade. Placeholder - see module TODO."""
+        """Expectancy per trade, penalised by mean adverse excursion.
+
+        Two sets earning the same per trade are not equal if one of them holds
+        through twice the heat: that one is closer to a stop-out on a slightly
+        worse day, and its live results will diverge from its backtest first.
+        MAE is the cheapest available proxy for that fragility.
+        """
         closed = [t for t in trades if t.get("pnl") is not None]
         if not closed:
             return (0.0, 0)
-        net = sum(float(t["pnl"]) - float(t.get("costs") or 0.0) for t in closed)
-        return (net / len(closed), len(closed))
+        n = len(closed)
+        net = sum(float(t["pnl"]) for t in closed) / n
+        maes = [abs(float(t.get("mae") or 0.0)) for t in closed]
+        heat = sum(maes) / n
+        # A dollar earned per dollar of heat endured. The +1 keeps a zero-heat
+        # sample from scoring infinitely well on a handful of clean trades.
+        return (net / (1.0 + heat), n)
+
+    # ----------------------------------------------------------- walk-forward
+    @staticmethod
+    def split(sessions: dict, holdout_frac: float = 0.4) -> tuple[dict, dict]:
+        """Chronological split. Never random.
+
+        Shuffling market days leaks the future into the fit: the same regime
+        appears on both sides of the split and every parameter set looks
+        robust. Oldest days fit, newest days judge.
+        """
+        fit: dict = {}
+        hold: dict = {}
+        for sym, days in sessions.items():
+            if len(days) < 4:
+                continue
+            cut = max(2, int(len(days) * (1 - holdout_frac)))
+            fit[sym], hold[sym] = days[:cut], days[cut:]
+        return fit, hold
 
     # ---------------------------------------------------------------- propose
     def propose(self, champion: TunableParams, trades: list[dict]) -> TunableParams:
@@ -102,6 +131,18 @@ class Tuner:
         return challenger
 
     # ---------------------------------------------------------------- promote
+    def evaluate(self, params: TunableParams, sessions: dict, costs,
+                 stride: int = 1) -> list[dict]:
+        """Replay `params` over held-out sessions and return trade dicts.
+
+        This is what makes the comparison out-of-sample: the challenger is
+        scored on the trades IT would have taken, not on the champion's.
+        """
+        from eqbot.adaptive_tuner.backtest import replay
+        res = replay(sessions, params, costs, stride=stride)
+        return [{"pnl": t.pnl, "costs": t.costs, "mae": t.mae, "mfe": t.mfe,
+                 "strategy": t.strategy} for t in res.trades]
+
     def promote(self, champion: TunableParams, challenger: TunableParams,
                 champ_trades: list[dict], chall_trades: list[dict]) -> tuple[TunableParams, str]:
         """Return (winner, explanation). Ties keep the champion."""
@@ -109,7 +150,9 @@ class Tuner:
         hs, hn = self._score(chall_trades)
         if hn < MIN_TRADES:
             return champion, f"challenger has {hn} trades, needs {MIN_TRADES}"
-        if hs <= cs * (1 + IMPROVE_MARGIN):
+        if champion.as_dict() == challenger.as_dict():
+            return champion, "challenger is identical to the champion"
+        if hs <= cs * (1 + IMPROVE_MARGIN) if cs > 0 else hs <= cs + abs(cs) * IMPROVE_MARGIN:
             return champion, f"challenger {hs:.4f} did not beat {cs:.4f} by {IMPROVE_MARGIN:.0%}"
         changed = {k: (getattr(champion, k), v) for k, v in challenger.as_dict().items()
                    if getattr(champion, k) != v}

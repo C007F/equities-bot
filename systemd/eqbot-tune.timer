@@ -2,7 +2,10 @@
 Description=Run the tuner after the close, never during a session
 
 [Timer]
-OnCalendar=Mon..Fri 17:30
+# Chester runs UTC. A bare 17:30 fires at 13:30 Eastern - mid-session, while
+# positions are open - which breaks the rule that `tune` never runs during a
+# session. The explicit zone pins it to 30 minutes after the close.
+OnCalendar=Mon..Fri 16:30 America/New_York
 Persistent=true
 
 [Install]

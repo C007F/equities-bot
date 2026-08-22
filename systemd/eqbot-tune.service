@@ -1,0 +1,9 @@
+[Unit]
+Description=Alpaca bot: after-hours champion/challenger review
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/cam/projects/equities-bot
+ExecStart=/home/cam/projects/equities-bot/.venv/bin/python -m eqbot tune
+StandardOutput=append:/home/cam/projects/equities-bot/data/tune.log
+StandardError=append:/home/cam/projects/equities-bot/data/tune.log

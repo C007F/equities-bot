@@ -1,0 +1,16 @@
+[Unit]
+Description=Alpaca paper bot (SPY/QQQ, regime-gated)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/cam/projects/equities-bot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/cam/projects/equities-bot/.venv/bin/python -m eqbot run
+StandardOutput=append:/home/cam/projects/equities-bot/data/bot.log
+StandardError=append:/home/cam/projects/equities-bot/data/bot.log
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

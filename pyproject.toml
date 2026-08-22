@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eqbot"
+version = "0.1.0"
+description = "Regime-gated intraday bot for SPY/QQQ on Alpaca paper"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.scripts]
+eqbot = "eqbot.__main__:main"

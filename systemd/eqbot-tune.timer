@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the tuner after the close, never during a session
+
+[Timer]
+OnCalendar=Mon..Fri 17:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
